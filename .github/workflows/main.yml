@@ -24,7 +24,6 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
-          cache: 'gradle'
 
       # ۳. نصب ابزارهای Android SDK، NDK و CMake برای کامپایل کدهای Native C++
       - name: Setup Android SDK, NDK and CMake
