@@ -38,7 +38,6 @@ jobs:
           fi
           echo "Using ZIP: $ZIP"
           ls -lh "$ZIP"
-
           unzip -tq "$ZIP"
 
           rm -rf extracted-src
@@ -72,6 +71,22 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Accept SDK licenses and install required packages
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(command -v sdkmanager)
+          fi
+          # Accept all licenses non-interactively (CI cannot answer the prompt).
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+          "$SDKMANAGER" --install \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;34.0.0"
+
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -79,6 +94,8 @@ jobs:
 
       - name: Build debug APK
         working-directory: ${{ steps.extract.outputs.project_dir }}
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
       - name: Verify APK
