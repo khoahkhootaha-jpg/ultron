@@ -71,8 +71,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      
-            - name: Accept SDK licenses and install required packages
+      - name: Accept SDK licenses and install required packages
         run: |
           set -eo pipefail
           SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
@@ -81,8 +80,6 @@ jobs:
           fi
           echo "Using sdkmanager: $SDKMANAGER"
 
-          # Accept every license. The "|| true" inside the subshell stops the
-          # SIGPIPE that "yes" gets when sdkmanager exits, without hiding sdkmanager's status.
           (yes || true) | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --licenses
 
           (yes || true) | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --install \
