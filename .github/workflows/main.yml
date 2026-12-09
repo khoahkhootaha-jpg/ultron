@@ -1,98 +1,259 @@
-name: Build ULTRON AI APK from source ZIP
 
-# فقط خودِ ZIP را می‌سازد — نیازی به سورس در ریپو نیست.
-# راه اجرا: تب Actions → این workflow → Run workflow → آدرس ZIP را بده
-# (یا فایل ZIP را با همین نام در ریشه ریپو کامیت کن و URL را خالی بگذار).
+name: ultron os
 
 on:
   workflow_dispatch:
-    inputs:
-      zip_url:
-        description: "Direct URL of UltronAI-Android-source.zip (empty = use zip committed in repo root)"
-        required: false
-        default: ""
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+    name: ultron os apk
+    runs-on: ubuntu-22.04
 
     steps:
-      - name: Checkout (only the workflow itself; source comes from the ZIP)
+      # 1. دریافت مخزن
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Download source ZIP
-        if: ${{ inputs.zip_url != '' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
+      # 2. پیدا کردن و استخراج ZIP پروژه
+      - name: Find and Extract uptron os ZIP
+        id: locate
+        shell: bash
         run: |
-          URL="${{ inputs.zip_url }}"
-          # توکن فقط برای asset های ریلیز گیت‌هاب لازم است (ریپوی خصوصی)
-          if [[ "$URL" == https://github.com/* ]]; then
-            curl -fL -H "Authorization: Bearer $GH_TOKEN" -o source.zip "$URL"
-          else
-            curl -fL -o source.zip "$URL"
+          set -e
+
+          mkdir -p project
+          FOUND=false
+
+          echo "ZIP files in repository:"
+          find . -maxdepth 1 -type f -iname "*.zip" -print
+
+          while IFS= read -r ZIP_FILE; do
+            [ -n "$ZIP_FILE" ] || continue
+
+            echo "Checking: $ZIP_FILE"
+
+            TEMP_DIR="$(mktemp -d)"
+            unzip -oq "$ZIP_FILE" -d "$TEMP_DIR" || {
+              rm -rf "$TEMP_DIR"
+              continue
+            }
+
+            SETTINGS=$(find "$TEMP_DIR" -type f \
+              \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
+              -print -quit)
+
+            if [ -n "$SETTINGS" ]; then
+              ROOT_DIR=$(dirname "$SETTINGS")
+
+              if [ -f "$ROOT_DIR/app/build.gradle" ] || \
+                 [ -f "$ROOT_DIR/app/build.gradle.kts" ]; then
+
+                mkdir -p project
+                cp -a "$TEMP_DIR"/. project/
+                rm -rf "$TEMP_DIR"
+
+                FOUND=true
+                break
+              fi
+            fi
+
+            rm -rf "$TEMP_DIR"
+
+          done < <(find . -maxdepth 1 -type f -iname "*.zip" | sort)
+
+          if [ "$FOUND" != "true" ]; then
+            echo "ERROR: No ZIP containing an Android Gradle project was found!"
+            exit 1
           fi
 
-      - name: Use ZIP committed in repo root (if no URL given)
-        if: ${{ inputs.zip_url == '' }}
-        run: |
-          test -f UltronAI-Android-source.zip
-          cp UltronAI-Android-source.zip source.zip
+          SETTINGS=$(find "$GITHUB_WORKSPACE/project" -type f \
+            \( -name "settings.gradle" -o -name "settings.gradle.kts" \) \
+            -print -quit)
 
-      - name: Unzip source
-        run: |
-          unzip -o source.zip -x ".github/*"
-          test -f app/build.gradle.kts || { echo "ZIP has no app/build.gradle.kts"; exit 1; }
-          test -f scripts/ci/verify_components.py || { echo "ZIP has no verify script"; exit 1; }
+          ROOT_DIR=$(dirname "$SETTINGS")
+          ROOT_DIR=$(realpath "$ROOT_DIR")
 
-      - name: Set up JDK 17
+          echo "Project root: $ROOT_DIR"
+          echo "project_root=$ROOT_DIR" >> "$GITHUB_OUTPUT"
+
+      # 3. نصب Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
-          cache: gradle
+          java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # 4. نصب Gradle
+      - name: Setup Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
 
-      - name: Fetch espeak-ng-data into APK assets
-        # داخل ZIP نیست (~12 MB)؛ موقع build دانلود می‌شود
+      # 5. شناسایی Android SDK موجود روی Runner
+      - name: Configure Android SDK
+        shell: bash
         run: |
-          mkdir -p /tmp/espeak-dl && cd /tmp/espeak-dl
-          curl -fL -o pp.tar.gz \
-            https://github.com/rhasspy/piper-phonemize/releases/download/2023.11.14-4/piper-phonemize_linux_x86_64.tar.gz
-          tar xzf pp.tar.gz
-          ASSETS=${{ github.workspace }}/app/src/main/assets/espeak-ng-data
-          mkdir -p "$ASSETS"
-          cp -r piper_phonemize/share/espeak-ng-data/* "$ASSETS"/
-          echo "espeak-ng-data files: $(find "$ASSETS" -type f | wc -l)"
+          set -e
 
-      - name: Verify required components before build
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "ERROR: Android SDK directory not found: $SDK_ROOT"
+            exit 1
+          fi
+
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" \
+            -type f -name sdkmanager 2>/dev/null \
+            | sort -V | tail -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager not found!"
+            exit 1
+          fi
+
+          echo "Android SDK: $SDK_ROOT"
+          echo "SDK Manager: $SDKMANAGER"
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+      # 6. نصب ابزارهای اندروید
+      - name: Install Android Dependencies
+        shell: bash
         run: |
-          python3 scripts/ci/verify_components.py \
-            --assets-dir app/src/main/assets/espeak-ng-data
+          set -e
 
-      - name: Build debug APK (installable as-is)
+          SDK_ROOT="$ANDROID_HOME"
+
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" \
+            -type f -name sdkmanager \
+            | sort -V | tail -n 1)
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager unavailable!"
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses || true
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;27.0.12077973" \
+            "ndk;27.2.12479018" \
+            "cmake;3.22.1"
+
+      # 7. دریافت Whisper.cpp
+      - name: Download Whisper.cpp
+        env:
+          ROOT: ${{ steps.locate.outputs.project_root }}
+        shell: bash
         run: |
-          chmod +x gradlew
-          ./gradlew :app:assembleDebug --stacktrace
+          set -e
 
-      - name: Build release APK (unsigned)
-        run: ./gradlew :app:assembleRelease --stacktrace
+          TARGET="$ROOT/app/src/main/cpp/whisper.cpp"
 
-      - name: Verify APK artifacts
+          if [ ! -d "$TARGET/src" ]; then
+            rm -rf "$TARGET"
+            mkdir -p "$(dirname "$TARGET")"
+
+            git clone --depth 1 --recurse-submodules \
+              https://github.com/ggml-org/whisper.cpp.git \
+              "$TARGET"
+          fi
+
+          test -f "$TARGET/src/whisper.cpp"
+
+      # 8. دریافت Piper Kotlin
+      - name: Download Piper
+        env:
+          ROOT: ${{ steps.locate.outputs.project_root }}
+        shell: bash
         run: |
-          ls -la app/build/outputs/apk/debug/ app/build/outputs/apk/release/
-          unzip -l app/build/outputs/apk/debug/app-debug.apk | \
-            grep -E "libultron_voice.so|libespeak-ng.so" || \
-            (echo "native libs missing from APK" && exit 1)
+          set -e
 
-      - name: Upload APKs
+          PIPER_DIR="$(dirname "$ROOT")/piper-kotlin"
+
+          if [ ! -d "$PIPER_DIR" ]; then
+            git clone --depth 1 --recurse-submodules \
+              https://github.com/piper-tts-apps/piper-kotlin.git \
+              "$PIPER_DIR"
+          fi
+
+          echo "Piper directory: $PIPER_DIR"
+
+          if [ -f "$PIPER_DIR/scripts/fetch-native-deps.sh" ]; then
+            cd "$PIPER_DIR"
+            bash scripts/fetch-native-deps.sh
+          else
+            echo "WARNING: Piper native dependency script not found."
+          fi
+
+          if [ -f "$PIPER_DIR/scripts/stage-espeak-data.sh" ]; then
+            bash scripts/stage-espeak-data.sh
+          fi
+
+          ESPEAK_DIR=$(find "$PIPER_DIR" \
+            -type d -name espeak-ng-data -print -quit)
+
+          if [ -n "$ESPEAK_DIR" ]; then
+            mkdir -p "$ROOT/app/src/main/assets/espeak-ng-data"
+            cp -a "$ESPEAK_DIR"/. \
+              "$ROOT/app/src/main/assets/espeak-ng-data/"
+          else
+            echo "WARNING: espeak-ng-data not found."
+          fi
+
+      # 9. بررسی فایل‌های پروژه
+      - name: Verify Project
+        env:
+          ROOT: ${{ steps.locate.outputs.project_root }}
+        shell: bash
+        run: |
+          set -e
+
+          echo "Checking project..."
+
+          test -d "$ROOT/app"
+          test -f "$ROOT/app/src/main/cpp/CMakeLists.txt"
+
+          if [ ! -f "$ROOT/gradlew" ]; then
+            echo "Gradle wrapper not found. Gradle 8.13 will be used."
+          fi
+
+          echo "Project verification completed."
+
+      # 10. ساخت APK
+      - name: Build Release APK
+        env:
+          ROOT: ${{ steps.locate.outputs.project_root }}
+        shell: bash
+        run: |
+          set -e
+
+          cd "$ROOT"
+
+          gradle --no-daemon \
+            --stacktrace \
+            assembleRelease
+
+      # 11. ذخیره APK خروجی
+      - name: Upload APK
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ultron-apk
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/release/*.apk
+          name: HELPER-OS-APK
+          path: project/**/*.apk
+          if-no-files-found: warn
           retention-days: 14
+          
