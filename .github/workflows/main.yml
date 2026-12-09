@@ -14,11 +14,11 @@ jobs:
     timeout-minutes: 90
 
     steps:
-      # ۱. دریافت سورس ریپازیتوری
+      # ۱. دریافت کد ریپازیتوری
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      # ۲. پیدا کردن و آنزیپ کردن خودکار فایل ZIP در مسیر اصلی
+      # ۲. آنزیپ خودکار در صورت وجود فایل zip
       - name: Extract Source ZIP
         run: |
           echo "Looking for ZIP archives in repository..."
@@ -26,7 +26,6 @@ jobs:
           if [ -n "$ZIP_FILE" ]; then
             echo "Found ZIP archive: $ZIP_FILE. Extracting..."
             unzip -o "$ZIP_FILE" -d .
-            # در صورتی که فایل‌ها داخل یک ساب‌فولدر آنزیپ شده باشند، آن‌ها را به روت منتقل می‌کنیم
             if [ ! -f "build.gradle.kts" ] && [ ! -f "build.gradle" ]; then
               SUBDIR=$(find . -maxdepth 2 -name "build.gradle*" -exec dirname {} \;)
               if [ -n "$SUBDIR" ] && [ "$SUBDIR" != "." ]; then
@@ -35,28 +34,25 @@ jobs:
                 mv "$SUBDIR"/* .
               fi
             fi
-          else
-            echo "No zip file found, assuming files are already unzipped."
           fi
           ls -la
 
-      # ۳. نصب JDK 17 (بدون کش برای جلوگیری از ارور نبود فایل گریدل)
+      # ۳. راه‌اندازی جاوا ۱۷
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      # ۴. آماده‌سازی Android SDK, NDK و CMake
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
+      # ۴. پذیرش خودکار لایسنس‌ها و نصب NDK و CMake (بدون گیر کردن)
       - name: Install Android NDK & CMake
         run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"
+          export ANDROID_SDK_ROOT=$ANDROID_HOME
+          echo "y" | sudo tee -a /dev/null
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "ndk;27.0.12077973" "cmake;3.22.1"
 
-      # ۵. دانلود espeak-ng-data برای کامپایل بخش صوتی (C++)
+      # ۵. دانلود espeak-ng-data برای بخش صوت
       - name: Download espeak-ng-data Assets
         run: |
           mkdir -p app/src/main/assets
@@ -71,16 +67,16 @@ jobs:
             python3 scripts/ci/verify_components.py --assets-dir app/src/main/assets/espeak-ng-data
           fi
 
-      # ۷. اعطای مجوز اجرایی به gradlew
+      # ۷. اعطای پرمیشن اجرایی به gradlew
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      # ۸. بیلد هر دو نسخه Debug و Release
+      # ۸. کامپایل نهایی پروژه
       - name: Build APKs
         run: |
           ./gradlew :app:assembleDebug :app:assembleRelease --stacktrace
 
-      # ۹. خروجی نهایی: ذخیره APKها در Artifacts گیت‌هاب
+      # ۹. آپلود خروجی‌های APK در آرتیفکت گیت‌هاب
       - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
