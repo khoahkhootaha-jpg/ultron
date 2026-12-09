@@ -9,6 +9,9 @@ on:
         required: false
         default: ""
 
+env:
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -68,15 +71,22 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Accept SDK licenses and install required packages
         run: |
           set -eo pipefail
-          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMANAGER" ]; then
-            SDKMANAGER=$(command -v sdkmanager)
+
+          if [ ! -d "$ANDROID_SDK_ROOT" ]; then
+            echo "::error::Android SDK not found at $ANDROID_SDK_ROOT"
+            exit 1
+          fi
+
+          SDKMANAGER=$(ls -d "$ANDROID_SDK_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER=$(command -v sdkmanager || true)
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found"
+            exit 1
           fi
           echo "Using sdkmanager: $SDKMANAGER"
 
@@ -97,8 +107,6 @@ jobs:
 
       - name: Build debug APK
         working-directory: ${{ steps.extract.outputs.project_dir }}
-        env:
-          ANDROID_HOME: ${{ env.ANDROID_SDK_ROOT }}
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
       - name: Verify APK
