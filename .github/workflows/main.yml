@@ -1,0 +1,98 @@
+name: Build ULTRON AI APK from source ZIP
+
+# فقط خودِ ZIP را می‌سازد — نیازی به سورس در ریپو نیست.
+# راه اجرا: تب Actions → این workflow → Run workflow → آدرس ZIP را بده
+# (یا فایل ZIP را با همین نام در ریشه ریپو کامیت کن و URL را خالی بگذار).
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_url:
+        description: "Direct URL of UltronAI-Android-source.zip (empty = use zip committed in repo root)"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout (only the workflow itself; source comes from the ZIP)
+        uses: actions/checkout@v4
+
+      - name: Download source ZIP
+        if: ${{ inputs.zip_url != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          URL="${{ inputs.zip_url }}"
+          # توکن فقط برای asset های ریلیز گیت‌هاب لازم است (ریپوی خصوصی)
+          if [[ "$URL" == https://github.com/* ]]; then
+            curl -fL -H "Authorization: Bearer $GH_TOKEN" -o source.zip "$URL"
+          else
+            curl -fL -o source.zip "$URL"
+          fi
+
+      - name: Use ZIP committed in repo root (if no URL given)
+        if: ${{ inputs.zip_url == '' }}
+        run: |
+          test -f UltronAI-Android-source.zip
+          cp UltronAI-Android-source.zip source.zip
+
+      - name: Unzip source
+        run: |
+          unzip -o source.zip -x ".github/*"
+          test -f app/build.gradle.kts || { echo "ZIP has no app/build.gradle.kts"; exit 1; }
+          test -f scripts/ci/verify_components.py || { echo "ZIP has no verify script"; exit 1; }
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Fetch espeak-ng-data into APK assets
+        # داخل ZIP نیست (~12 MB)؛ موقع build دانلود می‌شود
+        run: |
+          mkdir -p /tmp/espeak-dl && cd /tmp/espeak-dl
+          curl -fL -o pp.tar.gz \
+            https://github.com/rhasspy/piper-phonemize/releases/download/2023.11.14-4/piper-phonemize_linux_x86_64.tar.gz
+          tar xzf pp.tar.gz
+          ASSETS=${{ github.workspace }}/app/src/main/assets/espeak-ng-data
+          mkdir -p "$ASSETS"
+          cp -r piper_phonemize/share/espeak-ng-data/* "$ASSETS"/
+          echo "espeak-ng-data files: $(find "$ASSETS" -type f | wc -l)"
+
+      - name: Verify required components before build
+        run: |
+          python3 scripts/ci/verify_components.py \
+            --assets-dir app/src/main/assets/espeak-ng-data
+
+      - name: Build debug APK (installable as-is)
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Build release APK (unsigned)
+        run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Verify APK artifacts
+        run: |
+          ls -la app/build/outputs/apk/debug/ app/build/outputs/apk/release/
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | \
+            grep -E "libultron_voice.so|libespeak-ng.so" || \
+            (echo "native libs missing from APK" && exit 1)
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: ultron-apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/*.apk
+          retention-days: 14
