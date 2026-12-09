@@ -36,16 +36,14 @@ jobs:
           ls -la
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v3
         with:
           distribution: 'temurin'
           java-version: '17'
 
       # نصب صریح NDK نسخه پایدار برای جلوگیری از خطاهای CMake
-      - name: Install Android NDK
-        run: |
-          echo "Installing NDK..."
-          sdkmanager --install "ndk;26.1.10909142"
+            - name: Install Android NDK
+        run: sdkmanager --install "ndk;26.1.10909142"
 
       - name: Fetch espeak-ng-data into APK assets
         run: |
